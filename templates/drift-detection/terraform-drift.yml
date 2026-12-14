@@ -1,0 +1,28 @@
+parameters:
+  - name: azureServiceConnection
+    type: string
+  - name: workingDirectory
+    type: string
+  - name: environment
+    type: string
+
+steps:
+  - task: AzureCLI@2
+    displayName: 'Detect Infrastructure Drift (${{ parameters.environment }})'
+    inputs:
+      azureSubscription: '${{ parameters.azureServiceConnection }}'
+      scriptType: 'ps'
+      scriptLocation: 'inlineScript'
+      workingDirectory: '${{ parameters.workingDirectory }}'
+      inlineScript: |
+        $env:ARM_SUBSCRIPTION_ID = az account show --query id -o tsv
+        terraform init -input=false
+        terraform plan -detailed-exitcode -input=false
+        if ($LASTEXITCODE -eq 2) {
+          Write-Host "##vso[task.logissue type=warning]Infrastructure drift detected in ${{ parameters.environment }}."
+          exit 1
+        }
+        elseif ($LASTEXITCODE -ne 0) {
+          throw "Drift detection failed with exit code $LASTEXITCODE"
+        }
+        Write-Host "No drift detected in ${{ parameters.environment }}."

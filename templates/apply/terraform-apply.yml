@@ -1,0 +1,35 @@
+parameters:
+  - name: azureServiceConnection
+    type: string
+  - name: workingDirectory
+    type: string
+  - name: environment
+    type: string
+  - name: planArtifactName
+    type: string
+
+steps:
+  - task: DownloadPipelineArtifact@2
+    displayName: 'Download Terraform Plan'
+    inputs:
+      buildType: 'current'
+      artifactName: '${{ parameters.planArtifactName }}'
+      targetPath: '$(Pipeline.Workspace)\tfplan'
+
+  - task: AzureCLI@2
+    displayName: 'Terraform Init & Apply (${{ parameters.environment }})'
+    inputs:
+      azureSubscription: '${{ parameters.azureServiceConnection }}'
+      scriptType: 'ps'
+      scriptLocation: 'inlineScript'
+      workingDirectory: '${{ parameters.workingDirectory }}'
+      inlineScript: |
+        $ErrorActionPreference = 'Stop'
+        $env:ARM_SUBSCRIPTION_ID = az account show --query id -o tsv
+        if ($LASTEXITCODE -ne 0 -or -not $env:ARM_SUBSCRIPTION_ID) { throw "Azure CLI subscription lookup failed." }
+
+        terraform init -input=false
+        if ($LASTEXITCODE -ne 0) { throw "terraform init failed." }
+
+        terraform apply -input=false -auto-approve "$(Pipeline.Workspace)\tfplan\tfplan"
+        if ($LASTEXITCODE -ne 0) { throw "terraform apply failed." }

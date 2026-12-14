@@ -1,0 +1,21 @@
+parameters:
+  - name: workingDirectory
+    type: string
+
+steps:
+  - powershell: |
+      $ErrorActionPreference = 'Stop'
+      terraform -chdir="$(Build.SourcesDirectory)" fmt -check -recursive
+      if ($LASTEXITCODE -ne 0) { throw "Terraform formatting check failed." }
+
+      Push-Location "${{ parameters.workingDirectory }}"
+      try {
+        terraform init -backend=false -input=false
+        if ($LASTEXITCODE -ne 0) { throw "Terraform init failed." }
+        terraform validate
+        if ($LASTEXITCODE -ne 0) { throw "Terraform validate failed." }
+      }
+      finally {
+        Pop-Location
+      }
+    displayName: 'Terraform Format & Validate'

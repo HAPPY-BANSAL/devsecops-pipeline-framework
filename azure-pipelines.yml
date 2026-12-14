@@ -1,0 +1,92 @@
+pool: azure-agent
+
+trigger:
+  - main
+  - develop
+  - feature/*
+
+parameters:
+  - name: environment
+    displayName: 'Target Environment'
+    type: string
+    default: dev
+    values:
+      - dev
+      - uat
+      - prod
+
+variables:
+  azureServiceConnection: 'azure-svc'
+  workingDirectory: '$(Build.SourcesDirectory)\environments\${{ parameters.environment }}'
+
+stages:
+  - stage: ValidateAndScan
+    displayName: 'Stage 1 - Validate & Security Scan'
+    jobs:
+      - job: DevSecOpsScan
+        steps:
+          - checkout: self
+          - template: templates/validate/terraform-validate.yml
+            parameters:
+              workingDirectory: '$(workingDirectory)'
+          - template: templates/security-scan/iac-security-scan.yml
+            parameters:
+              scanDirectory: '$(Build.SourcesDirectory)'
+
+  - stage: PlanAndCost
+    displayName: 'Stage 2 - Terraform Plan & FinOps Cost Check'
+    dependsOn: ValidateAndScan
+    condition: succeeded()
+    jobs:
+      - job: Plan
+        steps:
+          - checkout: self
+          - template: templates/cost-estimation/infracost-estimate.yml
+            parameters:
+              workingDirectory: '$(workingDirectory)'
+              monthlyBudgetUsd: 500
+          - task: AzureCLI@2
+            displayName: 'Terraform Init & Plan'
+            inputs:
+              azureSubscription: '$(azureServiceConnection)'
+              scriptType: 'ps'
+              scriptLocation: 'inlineScript'
+              workingDirectory: '$(workingDirectory)'
+              inlineScript: |
+                $ErrorActionPreference = 'Stop'
+                $env:ARM_SUBSCRIPTION_ID = az account show --query id -o tsv
+                terraform init -input=false
+                terraform plan -input=false -out="$(Build.ArtifactStagingDirectory)\tfplan"
+          - task: PublishPipelineArtifact@1
+            inputs:
+              targetPath: '$(Build.ArtifactStagingDirectory)\tfplan'
+              artifact: 'tfplan-${{ parameters.environment }}'
+
+  - stage: ManualValidation
+    displayName: 'Stage 3 - Manual Approval'
+    dependsOn: PlanAndCost
+    condition: succeeded()
+    jobs:
+      - job: WaitForApproval
+        pool: server
+        steps:
+          - task: ManualValidation@0
+            timeoutInMinutes: 1440
+            inputs:
+              instructions: 'Approve Terraform deployment for ${{ parameters.environment }}.'
+              onTimeout: 'reject'
+
+  - stage: Apply
+    displayName: 'Stage 4 - Terraform Apply (Main Branch Only)'
+    dependsOn: ManualValidation
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - job: Deploy
+        steps:
+          - checkout: self
+          - template: templates/apply/terraform-apply.yml
+            parameters:
+              azureServiceConnection: '$(azureServiceConnection)'
+              workingDirectory: '$(workingDirectory)'
+              environment: '${{ parameters.environment }}'
+              planArtifactName: 'tfplan-${{ parameters.environment }}'

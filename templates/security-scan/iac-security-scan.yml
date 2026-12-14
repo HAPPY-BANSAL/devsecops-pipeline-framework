@@ -1,0 +1,44 @@
+parameters:
+  - name: scanDirectory
+    type: string
+    default: '$(Build.SourcesDirectory)'
+  - name: softFailCheckov
+    type: boolean
+    default: false
+
+steps:
+  - powershell: |
+      $ErrorActionPreference = 'Stop'
+      New-Item -ItemType Directory -Force -Path "$(Common.TestResultsDirectory)" | Out-Null
+
+      tfsec "${{ parameters.scanDirectory }}" --format junit --out "$(Common.TestResultsDirectory)\tfsec-results.xml" --soft-fail
+      tfsec "${{ parameters.scanDirectory }}"
+      if ($LASTEXITCODE -ne 0) { throw "tfsec detected security violations." }
+    displayName: 'Run tfsec Security Scan'
+
+  - powershell: |
+      $ErrorActionPreference = 'Stop'
+      New-Item -ItemType Directory -Force -Path "$(Common.TestResultsDirectory)" | Out-Null
+
+      if (-not (Get-Command checkov -ErrorAction SilentlyContinue)) {
+        python -m pip install --quiet --upgrade checkov
+      }
+
+      $softFlag = if ('${{ parameters.softFailCheckov }}' -eq 'True') { '--soft-fail' } else { '' }
+      checkov -d "${{ parameters.scanDirectory }}" `
+        --framework terraform `
+        $softFlag `
+        --output cli `
+        --output junitxml `
+        --output-file-path "console,$(Common.TestResultsDirectory)"
+      if ($LASTEXITCODE -ne 0) { throw "Checkov detected policy violations." }
+    displayName: 'Run Checkov Policy Scan'
+
+  - task: PublishTestResults@2
+    displayName: 'Publish IaC Security Reports'
+    condition: always()
+    inputs:
+      testResultsFormat: 'JUnit'
+      testResultsFiles: '$(Common.TestResultsDirectory)\**\*.xml'
+      testRunTitle: 'IaC DevSecOps Security Scan'
+      failTaskOnFailedTests: false

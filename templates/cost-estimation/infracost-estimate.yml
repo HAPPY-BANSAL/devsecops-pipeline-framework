@@ -1,0 +1,28 @@
+parameters:
+  - name: workingDirectory
+    type: string
+  - name: monthlyBudgetUsd
+    type: number
+    default: 500
+
+steps:
+  - powershell: |
+      $ErrorActionPreference = 'Stop'
+      if (-not (Get-Command infracost -ErrorAction SilentlyContinue)) {
+        Write-Warning "Infracost CLI not found on agent; skipping cost breakdown."
+        exit 0
+      }
+
+      infracost breakdown `
+        --path "${{ parameters.workingDirectory }}" `
+        --format json `
+        --out-file "$(Build.ArtifactStagingDirectory)\infracost-report.json"
+      if ($LASTEXITCODE -ne 0) { throw "Infracost breakdown failed." }
+
+      $report = Get-Content "$(Build.ArtifactStagingDirectory)\infracost-report.json" | ConvertFrom-Json
+      $monthlyCost = [double]$report.totalMonthlyCost
+      Write-Host "Estimated Monthly Cost: `$$monthlyCost USD (Budget: `$${{ parameters.monthlyBudgetUsd }} USD)"
+      if ($monthlyCost -gt ${{ parameters.monthlyBudgetUsd }}) {
+        Write-Warning "Estimated monthly cost exceeds governance threshold."
+      }
+    displayName: 'Infracost FinOps Estimation'
